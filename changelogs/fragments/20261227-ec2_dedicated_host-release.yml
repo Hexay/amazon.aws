@@ -1,0 +1,5 @@
+---
+bugfixes:
+  - ec2_dedicated_host - fix ``state=absent`` doing nothing and reporting ``ok`` when only ``host_id`` was given. The host named by ``host_id`` is now released, also when several hosts share the ``tags`` provided, which used to fail. The task fails if ``lookup=tag`` and the ``tags`` provided are not those of the host.
+  - ec2_dedicated_host - fix ``state=absent`` reporting ``ok`` without releasing the host when the host was in the ``pending`` state.
+  - ec2_dedicated_host - fail when AWS refuses to release a host, for example because it is occupied or is a Mac host allocated less than 24 hours ago, instead of reporting ``changed``.

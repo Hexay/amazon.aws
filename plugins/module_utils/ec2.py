@@ -1852,7 +1852,8 @@ class EC2DedicatedHost(AWSErrorHandler):
 
     @classmethod
     def _is_missing(cls):
-        return is_boto3_error_code("InvalidHostID.NotFound")
+        # AWS documents both spellings
+        return is_boto3_error_code(["InvalidHostID.NotFound", "InvalidHostId.NotFound"])
 
 
 @EC2DedicatedHost.list_error_handler("describe dedicated host", [])
@@ -1879,7 +1880,14 @@ def release_ec2_dedicated_host(client, host_id: Union[str, List[str]]) -> bool:
     host_ids = host_id
     if isinstance(host_id, str):
         host_ids = [host_id]
-    client.release_hosts(HostIds=host_ids)
+    response = client.release_hosts(HostIds=host_ids)
+    # AWS answers 200 even when it refuses a release
+    refused = [
+        f"'{item['ResourceId']}': {item['Error']['Message']} ({item['Error']['Code']})"
+        for item in response.get("Unsuccessful", [])
+    ]
+    if refused:
+        raise AnsibleEC2Error(message=f"Failed to release dedicated host {', '.join(refused)}")
     return True
 
 

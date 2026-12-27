@@ -17,13 +17,17 @@ options:
   state:
     description:
       - Create or delete dedicated host.
+      - When O(state=absent), only the dedicated host identified by O(host_id) is released.
+      - AWS refuses to release a dedicated host that is occupied by an instance, or a Mac dedicated host
+        that was allocated less than 24 hours ago. The task fails in these cases.
     required: false
     choices: [ present, absent ]
     default: 'present'
     type: str
   host_id:
     description:
-      - The IDs of the Dedicated Hosts to release or modify
+      - The ID of the Dedicated Host to release or modify.
+      - Required when O(state=absent) or O(lookup=host_id).
     type: str
     required: false
   lookup:
@@ -31,9 +35,11 @@ options:
       - Look up EC2 dedicated host by either O(tags) or by O(host_id).
       - If O(lookup=tag) and O(tags) is not specified then no lookup for an
         existing dedicated host is performed and a new dedicated host will be created.
-      - When using O(lookup=tag), multiple matches being found will result in
+      - When using O(lookup=tag) with O(state=present), multiple matches being found will result in
         a failure and no changes will be made.
       - To change the tags of a dedicated host, use O(lookup=host_id).
+      - When O(state=absent), the dedicated host is always looked up by O(host_id). If O(lookup=tag) and O(tags) is
+        specified, the task fails without releasing the host unless its tags are exactly O(tags).
     default: tag
     choices: [ 'tag', 'host_id' ]
     type: str
@@ -113,6 +119,7 @@ EXAMPLES = r"""
 # Release dedicated hosts
 - name: Release dedicated host
   amazon.aws.ec2_dedicated_host:
+    state: absent
     host_id: "h-0123456789abcdef0"
 
 # Allocate dedicated host using instance type
@@ -363,10 +370,16 @@ def format_output(host: Dict[str, Any]) -> List[Dict[str, Any]]:
     return camel_dict_to_snake_dict(host, ignore_list=["tags"])
 
 
-def release_host(client, module: AnsibleAWSModule, existing: Dict[str, Any]) -> NoReturn:
-    if not existing:
-        module.exit_json(changed=False)
+def release_host(client, module: AnsibleAWSModule) -> NoReturn:
     host_id = module.params.get("host_id")
+    tags = module.params.get("tags")
+    existing = describe_host(client, host_id)
+    # Released hosts still appear in DescribeHosts responses
+    if not existing or existing["State"] in ("released", "released-permanent-failure"):
+        module.exit_json(changed=False)
+    if module.params.get("lookup") == "tag" and tags:
+        if boto3_tag_list_to_ansible_dict(existing.get("Tags", [])) != tags:
+            module.fail_json(msg=f"Not releasing dedicated host '{host_id}', its tags do not match the tags provided.")
     if module.check_mode:
         module.exit_json(changed=True, msg=f"Would have released dedicated host '{host_id}' if not in check mode.")
     changed = release_ec2_dedicated_host(client, host_id)
@@ -485,13 +498,12 @@ def main():
     client = module.client("ec2")
     state = module.params.get("state")
 
-    existing = get_ec2_dedicated_host(client, module)
-
     try:
         if state == "absent":
             # Release EC2 dedicated host
-            release_host(client, module, existing)
+            release_host(client, module)
         else:
+            existing = get_ec2_dedicated_host(client, module)
             create_or_update_host(client, module, existing)
     except AnsibleEC2Error as e:
         module.fail_json_aws_error(e)
